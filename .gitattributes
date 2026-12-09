@@ -1,0 +1,5 @@
+# Data files are checked out byte-for-byte (no CRLF conversion on Windows).
+# A converted file changes size, which changes cache fingerprints (e.g. storm_compare.pkl) and forces a recompute.
+data/** -text
+# Shell scripts keep LF line endings so they run on Linux (sh fails on CRLF).
+*.sh text eol=lf
