@@ -10,24 +10,27 @@ import casecross as cc
 
 
 # ───────────────────────── 중첩 교차검증 튜닝 ─────────────────────────
-def nested_tune(X, y, df, outer_splits, make_model, param_list, inner_blocks=4, log=print):
-    """바깥 구간은 채점에만 쓰고, 설정 고르기는 바깥 학습 부분 안에서 겹침 제거 분할(cc.blocked_purged_splits)로 한다.
+def nested_tune(X, y, outer_splits, inner_splits, make_model, param_list, log=print):
+    """바깥 구간은 채점에만 쓰고, 설정 고르기는 바깥 구간마다 미리 정한 안쪽 분할로 한다(cc.eval_plan, 2026-12-09):
+    앞으로만, 시험 시작 6개월 전까지 학습, 안쪽 학습 정답·자격은 안쪽 시험 시작 전 목록, 안쪽 시험 정답은 바깥 시험 시작 전 목록.
 
+    outer_splits[k] = (학습 위치, 시험 위치), inner_splits[k] = [(학습 위치, 시험 위치), ...] — 모두 X의 행 위치.
+    안쪽 시험 행은 바깥 학습 행 안에 있어야 하고(바깥 시험 구간은 설정 고르기에 쓰지 않음), 안쪽 AUC는 그 행을 모두 모아 계산한다.
     make_model(params, final): final=False면 안쪽 고르기용, True면 바깥 학습용 모델(랜덤 포레스트는 나무 수만 다름).
-    반환: 바깥 예측 확률(행 순서 = X), 안쪽 점수 표(바깥 구간 × 조합 → 안쪽 교차검증 AUC), 구간별로 고른 조합 번호.
+    반환: 바깥 예측 확률(행 순서 = X, 시험하지 않은 행은 NaN), 안쪽 점수 표(바깥 구간 × 조합 → 안쪽 AUC), 구간별로 고른 조합 번호.
     """
     y = np.asarray(y)
     oof = np.full(len(y), np.nan)
     inner_rows, chosen = [], []
     for k, (tr, te) in enumerate(outer_splits):
-        sub = df.iloc[tr].reset_index(drop=True)
-        Xs, ys = X.iloc[tr].reset_index(drop=True), y[tr]
-        inner = cc.blocked_purged_splits(sub, n_blocks=inner_blocks)
+        ite_all = np.concatenate([ite for _, ite in inner_splits[k]])
+        assert len(np.unique(ite_all)) == len(ite_all) and np.isin(ite_all, tr).all() and not np.isin(ite_all, te).any(), \
+            "안쪽 시험 행은 바깥 학습 행 안에서 한 번씩"
         for j, params in enumerate(param_list):
-            p = np.full(len(ys), np.nan)
-            for itr, ite in inner:
-                p[ite] = make_model(params, False).fit(Xs.iloc[itr], ys[itr]).predict_proba(Xs.iloc[ite])[:, 1]
-            auc = cc.weighted_metrics(ys, p)[0]
+            p = np.full(len(y), np.nan)
+            for itr, ite in inner_splits[k]:
+                p[ite] = make_model(params, False).fit(X.iloc[itr], y[itr]).predict_proba(X.iloc[ite])[:, 1]
+            auc = cc.weighted_metrics(y[ite_all], p[ite_all])[0]
             inner_rows.append({"바깥 구간": k, "조합": j, "안쪽 AUC": auc})
             log(f"바깥 {k} 조합 {j}: 안쪽 AUC {auc:.4f}")
         scores = [r["안쪽 AUC"] for r in inner_rows if r["바깥 구간"] == k]

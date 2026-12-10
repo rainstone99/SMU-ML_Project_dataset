@@ -1,6 +1,7 @@
 """누수를 보여 주기 위한 잘못된 예 — 결론에 쓰지 않음 (노트북 5-7절 (3) 설계 실수 비교, 04 §5-5 ④).
 
 판정용 세트(cc_main)를 만드는 설계에서 하나씩 틀린 설계 두 가지를 개발 구간(1974-01-01~2020-06-30 사례)으로 만들고,
+(지진 목록은 개발 구간 판정과 같은 2021 이전 목록 — 2026-12-09 라벨 정의 누수 수정)
 판정 주 모델(조건부 로지스틱 13개 특성)을 올바른 설계와 같은 방법·같은 표준화 값으로 적합해 판정 표가 어떻게 바뀌는지 본다.
 행 단위 무작위 분할(세 번째 실수)은 분류 모델의 문제라 노트북에서 직접 계산한다.
 
@@ -147,10 +148,10 @@ def run(feats, tests, log1p, scale, n_flip=9999, n_boot=1000, compute=False, rer
         raise RuntimeError("설계 실수 비교 결과가 없거나 지금 입력과 다릅니다. 메모리를 아끼려고 노트북에서는 계산하지 않습니다 — "
                            "먼저 터미널에서 python scripts/wrong_designs.py 를 실행하세요.")
     t0 = time.time()
-    m5, eq = cc.load_catalogs()
+    m5, eq = cc.load_catalogs(cc.DEV_LIST)                              # 개발 구간 판정과 같은 목록
     g = cc.load_gfz()
     main = pd.read_parquet(cc.OUT / "cc_main.parquet")
-    main_dev = cc.complete_sets(main[main.split == "dev"])
+    main_dev = cc.complete_sets(main[(main.list_end == cc.DEV_LIST) & (main.split == "dev")])
     out = {"key": key}
     rows_a, info_a = wrong_aftershocks(m5, eq, g, np.random.default_rng(cc.SEED), log)
     out["여진 미제거"] = {**fit_design(rows_a, feats, tests, log1p, scale, n_flip, n_boot), **info_a}
@@ -170,7 +171,7 @@ def notebook_inputs():
     """노트북과 같은 입력: 판정 주 모델 특성(5-2절), 검정 12개(판정 표의 주 모델 검정), log(1+x) 열, 표준화 값(5-2절 SCALE),
     반복 수. 여기서 하나라도 다르면 지문이 달라져 노트북이 결과를 읽지 않고 멈춘다."""
     cc_main, _, _ = cc.load_or_build()
-    dev = cc.complete_sets(cc_main[cc_main.split == "dev"])
+    dev = cc.complete_sets(cc_main[(cc_main.list_end == cc.DEV_LIST) & (cc_main.split == "dev")])
     dev_j = dev[~((dev.etc_during == 1) | (dev.tc_during == 1))]
     main_feats = ["v1_n30d_100km", "e1_slp_anom30", "e1_slp_change1", "e1_precip_day", "e1_precip_prior7", "e1_etc_prior30",
                   "e2_kp_max_prior24h", "e2_storm5_prior30", "e2_storm7_prior30", "e3_f107_dev27", "e3_sn_dev27", "e4_doy_sin", "e4_doy_cos"]

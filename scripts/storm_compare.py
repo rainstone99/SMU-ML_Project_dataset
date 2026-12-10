@@ -14,6 +14,8 @@
 시대별 비율(1974~1989 / 1990~2009 / 2010~2020, 지진 시각 기준)도 함께 계산(판정의 시대별 방향 확인용).
 구간(period)과 시대(eras)는 인자로 바꿀 수 있음 — 최종 확인 구간 평가(scripts/final_eval.py)는 typhoon()·geomagnetic()을
 직접 부르고 결과를 자기 캐시에 저장함(이 파일의 캐시 storm_compare.pkl은 개발 구간 결과만).
+독립 지진을 정하는 지진 목록(list_end, 2026-12-09 라벨 정의 누수 수정): 개발 구간 판정은 2021 이전 목록(cc.DEV_LIST, 기본값),
+최종 확인 구간 평가는 전체 목록(cc.FULL_LIST).
 전 쌍 수가 0인 그룹(작은 하위 그룹·짧은 구간)은 비율을 NaN으로 둠(0으로 나누지 않음).
 결과는 data/processed/storm_compare.pkl에 캐시(지문: 이 파일 + 입력 파일 크기 + 설정).
 """
@@ -40,9 +42,9 @@ def _day(s):
     return cc.to_days([pd.Timestamp(s, tz="UTC")])[0]
 
 
-def _quakes(lo, hi):
-    """판정 구간의 독립 지진(사례 정의와 같음: Gardner-Knopoff 본진, M5.0 이상)."""
-    m5, _ = cc.load_catalogs()
+def _quakes(lo, hi, list_end):
+    """판정 구간의 독립 지진(사례 정의와 같음: Gardner-Knopoff 본진, M5.0 이상). list_end: 본진을 정한 지진 목록."""
+    m5, _ = cc.load_catalogs(list_end)
     q = cc.make_cases(m5)
     return q[(q.t >= lo) & (q.t < hi)].reset_index(drop=True)
 
@@ -65,10 +67,10 @@ def _categories(q, kind, eras=ERAS):
 
 
 # ───────────────────────── 태풍 ─────────────────────────
-def typhoon(period=("1980-01-01", "2020-06-30"), n_fake=1000, seed=cc.SEED, eras=ERAS):
+def typhoon(period=("1980-01-01", "2020-06-30"), n_fake=1000, seed=cc.SEED, eras=ERAS, list_end=cc.DEV_LIST):
     lo, hi = _day(period[0]), _day(period[1]) + 1
     ib, _ = cc.load_ibtracs()
-    q = _quakes(lo, hi)
+    q = _quakes(lo, hi, list_end)
     span = ib.groupby("SID").t.agg(["min", "max"])
     keep = span[(span["min"] - WIN >= lo) & (span["max"] + WIN < hi)]
     ib = ib[ib.SID.isin(keep.index)].reset_index(drop=True)
@@ -128,12 +130,12 @@ def typhoon(period=("1980-01-01", "2020-06-30"), n_fake=1000, seed=cc.SEED, eras
 
 
 # ───────────────────────── 지자기 폭풍 ─────────────────────────
-def geomagnetic(period=("1974-01-01", "2020-06-30"), n_fake=1000, seed=cc.SEED, eras=ERAS):
+def geomagnetic(period=("1974-01-01", "2020-06-30"), n_fake=1000, seed=cc.SEED, eras=ERAS, list_end=cc.DEV_LIST):
     lo, hi = int(_day(period[0])), int(_day(period[1])) + 1
     N = hi - lo
     g = cc.load_gfz()
     on5, on7 = cc.storm_onsets(g)
-    q = _quakes(lo, hi)
+    q = _quakes(lo, hi, list_end)
     qd = np.floor(q.t.to_numpy()).astype(int) - lo
     cats = _categories(q, "geo", eras)
     daily = {k: np.bincount(qd[m], minlength=N).astype(float) for k, m in cats.items()}
@@ -169,7 +171,7 @@ def geomagnetic(period=("1974-01-01", "2020-06-30"), n_fake=1000, seed=cc.SEED, 
 
 
 def run(n_fake=1000, rerun=False, log=print):
-    files = [cc.DATA / "m50_declustered_1970.parquet", cc.DATA / "gfz/Kp_ap_Ap_SN_F107_since_1932.txt", cc.IBTRACS_SLIM]
+    files = [cc.DATA / "m50_declustered_1970.parquet", cc.GK_CUTOFFS, cc.DATA / "gfz/Kp_ap_Ap_SN_F107_since_1932.txt", cc.IBTRACS_SLIM]
     key = hashlib.sha256(Path(__file__).read_bytes().replace(b"\r\n", b"\n") + Path(cc.__file__).read_bytes().replace(b"\r\n", b"\n")
                          + repr([(f.name, f.stat().st_size) for f in files] + [n_fake]).encode()).hexdigest()[:16]
     if not rerun and CACHE.exists():
@@ -178,9 +180,9 @@ def run(n_fake=1000, rerun=False, log=print):
             return cache
     import time
     t0 = time.time()
-    res = {"key": key, "태풍": typhoon(n_fake=n_fake)}
+    res = {"key": key, "태풍": typhoon(n_fake=n_fake, list_end=cc.DEV_LIST)}
     log(f"  태풍 {time.time() - t0:.0f}초")
-    res.update(geomagnetic(n_fake=n_fake))
+    res.update(geomagnetic(n_fake=n_fake, list_end=cc.DEV_LIST))
     log(f"  지자기 폭풍 {time.time() - t0:.0f}초")
     CACHE.write_bytes(pickle.dumps(res))
     return res

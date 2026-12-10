@@ -1,12 +1,20 @@
 """사례-교차 자료 만들기 (04 §3): 사례·대조 추출(대조 자격 규칙)과 V1·E1·E2·E3·E4 특성.
 
-프로젝트 맨 위에서 실행:  python scripts/casecross.py
+프로젝트 맨 위에서 실행:  python scripts/casecross.py   (기준일별 디클러스터링 data/processed/gk_cutoffs.parquet가 먼저 있어야 함 —
+                                                       없으면 scripts/decluster_cutoffs.py를 먼저 실행함)
 결과:
-  data/processed/cc_main.parquet  같은 시·분을 유지한 대조 (주 분석)
-  data/processed/cc_tod.parquet   시각도 무작위인 대조 (하루 중 시각 분석용)
-  data/processed/cc_ml.parquet    분류 모델용: 사례보다 앞선 16~180일 대조 5개, V1은 모든 행에 같은 규칙(여진 제외 없음)
+  data/processed/cc_main.parquet      같은 시·분을 유지한 대조 (주 분석)
+  data/processed/cc_tod.parquet       시각도 무작위인 대조 (하루 중 시각 분석용)
+  data/processed/cc_ml.parquet        분류 모델용: 사례보다 앞선 16~180일 대조 5개, V1은 모든 행에 같은 규칙(여진 제외 없음)
+  data/processed/cc_ml_folds.parquet  분류 모델용, 기준일별 학습 행 (교차검증·튜닝·연습 평가의 학습 자료)
 한 행 = 한 장소·한 시점. set_id = 사례 묶음(사례 1행 + 대조 최대 5행), is_case = 정답.
+
+지진 목록 기준일 (2026-12-09, 라벨 정의 누수 수정): 어떤 평가에서든 학습 자료의 정답(누가 독립 지진인가)과 대조 자격은
+그 시험 구간이 시작되기 전의 지진 목록만으로 정한다. 시험 정답은 그 평가가 놓인 범위의 목록으로 정한다
+(최종 확인 구간 = 전체 목록, 개발 구간 평가 = 2021 이전 목록, 튜닝의 안쪽 시험 = 바깥 시험 시작 전 목록).
+세 결과 파일의 개발 구간·완충 행은 2021 이전 목록으로, 최종 확인 구간 행은 전체 목록으로 만든다(열 list_end).
 """
+import json
 import sys
 import time
 from pathlib import Path
@@ -27,6 +35,16 @@ DEV_END = pd.Timestamp("2020-07-01", tz="UTC")       # 개발 구간: 사례 시
 TEST_START = pd.Timestamp("2021-01-01", tz="UTC")    # 최종 확인 구간
 ERAS = [("1974-01-01", "1990-01-01"), ("1990-01-01", "2010-01-01"), ("2010-01-01", "2020-07-01")]
 IBTRACS_START = pd.Timestamp("1980-01-01", tz="UTC")
+NCEP_END = pd.Timestamp("2026-03-17", tz="UTC")       # 이후 기상 값은 NaN — 분류 모델의 최종 확인 평가는 이날까지의 사례
+
+# 지진 목록 기준일 (2026-12-09, 라벨 정의 누수 수정 — 위 설명). 기준일마다 그날 전 목록으로 다시 계산한 디클러스터링을 씀
+FULL_LIST = "full"                                    # 전체 목록(저장된 m50_declustered_1970.parquet): 최종 확인 구간
+DEV_LIST = "2021-01-01"                               # 2021 이전 목록: 판정·교차검증 바깥 시험·연습 시험·최종 평가의 학습
+LABEL_CUTOFFS = ("1978-01-01", "1981-01-01", "1984-01-01", "1987-01-01", "1988-01-01", "1994-01-01",
+                 "2000-01-01", "2003-01-01", "2012-01-01", "2015-07-01", DEV_LIST)   # 평가 14개의 시험 시작일 (eval_plan)
+GK_CUTOFFS = OUT / "gk_cutoffs.parquet"               # scripts/decluster_cutoffs.py가 만듦
+TRAIN_GAP = pd.DateOffset(months=6)                   # 학습 사례는 시험 시작 6개월 전까지(앞쪽 대조는 최대 180일 앞 → 학습·시험 날짜가 겹치지 않음)
+FOLD_SET_BASE = 100_000                               # cc_ml_folds의 묶음 번호 = 100,000 × (기준일 순서 + 1) + 그 세트 안 묶음 번호
 
 N_CTRL, WIN_DAYS, EXCL_DAYS = 5, 180, 15             # 대조: 최대 5개, ±180일 안, ±15일 이내 제외
 V1_RADII, V1_WINDOWS = (100, 300), (1, 7, 30)        # km, 일
@@ -69,13 +87,28 @@ def _set_slices(set_id):
 
 
 # ───────────────────────── 지진 목록과 사례 ─────────────────────────
-def load_catalogs():
-    """m5: M5.0 이상 + Gardner-Knopoff 결과, eq: M4.5 이상 전체(M5.0 이상에는 cluster_id 붙임)."""
+def load_catalogs(list_end=None):
+    """m5: M5.0 이상 + Gardner-Knopoff 결과, eq: M4.5 이상 전체(M5.0 이상에는 cluster_id 붙임).
+
+    list_end(LABEL_CUTOFFS 중 하나, 예: "2021-01-01"): 그날 전 지진만 남기고, 그 목록만으로 다시 계산한 디클러스터링 결과
+    (gk_cutoffs.parquet)를 붙인다. None 또는 "full": 전체 목록과 저장된 디클러스터링 결과.
+    """
     m5 = pd.read_parquet(DATA / "m50_declustered_1970.parquet",
                          columns=["time", "latitude", "longitude", "depth", "mag", "magType",
                                   "id", "cluster_id", "is_mainshock"])
     eq = pd.read_parquet(DATA / "usgs_m45_1970_2026.parquet",
                          columns=["time", "latitude", "longitude", "depth", "mag", "id"])
+    if list_end not in (None, FULL_LIST):
+        assert list_end in LABEL_CUTOFFS, f"기준일이 아님: {list_end}"
+        if not GK_CUTOFFS.exists():
+            raise FileNotFoundError(f"{GK_CUTOFFS}가 없습니다. 먼저 python scripts/decluster_cutoffs.py 를 실행하세요.")
+        end = pd.Timestamp(list_end, tz="UTC")
+        lab = pd.read_parquet(GK_CUTOFFS, columns=["list_end", "id", "is_mainshock", "cluster_id"])
+        lab = lab[lab.list_end == list_end].drop(columns="list_end")
+        m5 = m5[m5.time < end].drop(columns=["cluster_id", "is_mainshock"])
+        assert len(lab) == len(m5) and lab.id.is_unique and set(lab.id) == set(m5.id), f"{list_end}: 기준일 디클러스터링 결과가 목록과 맞지 않음"
+        m5 = m5.merge(lab, on="id", how="left")
+        eq = eq[eq.time < end]
     eq = eq.merge(m5[["id", "cluster_id"]], on="id", how="left").sort_values("time", ignore_index=True)
     m5 = m5.sort_values("time", ignore_index=True)
     m5["t"], eq["t"] = to_days(m5.time), to_days(eq.time)
@@ -149,6 +182,7 @@ def add_v1(rows, cases, eq, exclude_case_aftershocks=True):
     et, emag = eq.t.to_numpy(), eq.mag.to_numpy()
     codes, uniq = pd.factorize(eq.cluster_id)          # M5.0 미만은 -1
     code_of = {c: k for k, c in enumerate(uniq)}
+    code_of = {**code_of, **{c: -2 for c in cases.case_id if c not in code_of}}   # 목록에 없는 사례 번호(가짜 사례 시험의 민감도 예): 같은 군집 없음
     Lc, Tc = gk_window(cases.mag.to_numpy())
     tree = _tree(eq.latitude, eq.longitude)
     idx, dist = tree.query_radius(np.radians(cases[["latitude", "longitude"]].to_numpy()),
@@ -323,16 +357,26 @@ def add_ncep(rows_list, cases):
 
     온대 저기압(주 기준): e1_etc_prior30(직전 3~30일 폭풍 시작), e1_etc_post30(직후 3~30일, 음성 대조), etc_during(±2일 안 폭풍 날).
     참고 기준(격자점별 하위 5%, 위도 20° 이상): ref_etc5_prior30, ref_etc5_post30, ref_etc5_during — 판정·결론에 쓰지 않음.
+    cases: 모든 행 표가 함께 쓰는 사례 표 하나, 또는 행 표마다 사례 표(같은 길이의 목록 — NCEP를 한 번만 읽으려고).
+    행 표의 set_id는 그 사례 표의 행 위치. 값은 격자점마다 따로 계산하므로 어떤 사례 표를 함께 넘겨도 같다.
     """
-    lat, lon = cases.latitude.to_numpy(), cases.longitude.to_numpy()
+    cases_list = list(cases) if isinstance(cases, (list, tuple)) else [cases] * len(rows_list)
+    uniq, first, base = [], {}, []
+    for c in cases_list:
+        if id(c) not in first:
+            first[id(c)] = sum(len(u) for u in uniq)
+            uniq.append(c)
+        base.append(first[id(c)])
+    lat = np.concatenate([c.latitude.to_numpy() for c in uniq])
+    lon = np.concatenate([c.longitude.to_numpy() for c in uniq])
     for var in ("slp", "prate"):
         d0, vals, point_of, grid_lat = load_ncep_points(var, lat, lon, with_lat=True)
         vals = vals / 100.0 if var == "slp" else vals * 86400.0     # Pa → hPa, kg/m²/s → mm/일
         nd = len(vals)
         if var == "slp":
             etc_main, etc_ref, _ = etc_storm_days(vals, d0, grid_lat)
-            for rows in rows_list:
-                p = point_of[rows.set_id.to_numpy()]
+            for rows, b in zip(rows_list, base):
+                p = point_of[b + rows.set_id.to_numpy()]
                 day = np.floor(rows.t.to_numpy()).astype(int) - d0
                 ok = (day >= 61) & (day < nd)
                 dd = np.where(ok, day, 61)
@@ -340,8 +384,8 @@ def add_ncep(rows_list, cases):
                          **_etc_feats(etc_ref, dd, p, nd, "ref_etc5", "ref_etc5_during")}
                 for k, v in feats.items():
                     rows[k] = np.where(ok, v, np.nan)
-        for rows in rows_list:
-            p = point_of[rows.set_id.to_numpy()]
+        for rows, b in zip(rows_list, base):
+            p = point_of[b + rows.set_id.to_numpy()]
             day = np.floor(rows.t.to_numpy()).astype(int) - d0
             ok = (day >= 32) & (day < nd)
             dd = np.where(ok, day, 32)
@@ -452,58 +496,149 @@ def add_e4_meta(rows):
 
 
 # ───────────────────────── 전체 ─────────────────────────
-def build_all(save=True, log=print):
-    t0 = time.time()
-    lap = lambda msg: log(f"[{time.time() - t0:6.1f}s] {msg}")
-    m5, eq = load_catalogs()
-    cases = make_cases(m5)
-    data_end_t = eq.t.max()
-    lap(f"사례 {len(cases):,}건, 목록 끝 {from_days([data_end_t])[0]}")
-    rng = np.random.default_rng(SEED)
-    main = sample_controls(cases, m5, data_end_t, rng)
-    tod = sample_controls(cases, m5, data_end_t, rng, random_tod=True)
-    ml = sample_controls(cases, m5, data_end_t, np.random.default_rng(SEED), prior_only=True)
-    lap(f"대조 추출: 같은 시·분 {int((main.is_case == 0).sum()):,}개, 시각 무작위 {int((tod.is_case == 0).sum()):,}개, "
-        f"분류 모델용(앞쪽만) {int((ml.is_case == 0).sum()):,}개")
-    g = load_gfz()
-    ib, ib_end_t = load_ibtracs()
-    for rows, excl in ((main, True), (tod, True), (ml, False)):
-        add_v1(rows, cases, eq, exclude_case_aftershocks=excl)
+def _data_end_t(list_end, eq):
+    """대조 후보의 자료 끝: 기준일 목록이면 기준일(그 뒤는 모르는 세계), 전체 목록이면 목록의 마지막 지진 시각."""
+    return eq.t.max() if list_end in (None, FULL_LIST) else to_days([pd.Timestamp(list_end, tz="UTC")])[0]
+
+
+def _renumber(rows, cases):
+    """특성 계산 함수(add_v1·add_typhoon·add_ncep)는 set_id = 사례 표의 행 위치(0부터)라고 가정한다.
+    고른 사례만 남긴 사례 표와 그 행의 set_id를 0부터 다시 매긴다(사례 표의 순서 = 시각 순서는 그대로)."""
+    pos = pd.Series(np.arange(len(cases)), index=cases.set_id.to_numpy())
+    rows = rows.assign(set_id=pos.reindex(rows.set_id.to_numpy()).to_numpy())
+    return rows.sort_values(["set_id", "t"], ignore_index=True), cases.assign(set_id=np.arange(len(cases)))
+
+
+def _first_diff(a, b):
+    """같은 난수 절차(시드 42, 사례 시각 순서)로 뽑은 두 세트가 처음 달라지는 묶음 번호(set_id = 사례 순서).
+    그 앞의 묶음은 사례·대조 시각·대조 후보 수가 모두 같다 — 후보 수가 같으면 난수 사용량도 같아 다음 묶음의 난수가 같음."""
+    n = int(min(a.set_id.max(), b.set_id.max())) + 1
+    a, b = a[a.set_id < n], b[b.set_id < n]
+    agg = dict(case_id=("case_id", "first"), n_elig=("n_eligible", "first"), size=("t", "size"))
+    ka, kb = a.groupby("set_id").agg(**agg), b.groupby("set_id").agg(**agg)
+    bad = ((ka.case_id != kb.case_id) | (ka.n_elig != kb.n_elig) | (ka["size"] != kb["size"])).to_numpy()
+    first = int(np.argmax(bad)) if bad.any() else n
+    ra, rb = a[a.set_id < first], b[b.set_id < first]               # 크기가 같은 묶음들 → 행끼리 맞춰 비교
+    diff = np.flatnonzero(ra.t.to_numpy() != rb.t.to_numpy())
+    return int(ra.set_id.iloc[diff[0]]) if len(diff) else first
+
+
+def _add_features(frames, cases, eq, g, ib, ib_end_t):
+    """NCEP를 뺀 특성. 판정용(main·tod)은 V1에서 사례 여진 제외(그 목록의 군집 번호로), 분류 모델용(ml)은 제외 없음."""
+    for kind, rows in frames.items():
+        add_v1(rows, cases, eq, exclude_case_aftershocks=(kind != "ml"))
         add_gfz(rows, g)
         add_typhoon(rows, cases, ib, ib_end_t)
         add_e4_meta(rows)
-    lap("V1·E2·E3·태풍·E4 특성")
-    add_ncep([main, tod, ml], cases)
-    lap("NCEP 기상 특성")
+
+
+def build_all(save=True, log=print):
+    """결과 파일 네 개를 만든다 (2026-12-09, 라벨 정의 누수 수정).
+
+    1. 2021 이전 목록: 사례(2020-12-31까지의 독립 지진)마다 세 세트를 뽑음 → 개발 구간·완충 행.
+    2. 전체 목록: 지금까지와 같은 방법·같은 난수로 모든 사례를 뽑은 뒤 최종 확인 구간(2021~) 행만 씀.
+    3. 기준일별(LABEL_CUTOFFS 중 2021-01-01을 뺀 10개): 분류 모델용 세트만, 사례가 기준일 6개월 전까지인 앞부분.
+       같은 난수 절차라 2021 이전 세트와 처음 달라지는 묶음 앞까지는 행이 똑같으므로 그 묶음부터만 저장(cc_ml_folds.parquet,
+       처음 달라지는 묶음 번호는 파일 정보 first_diff에). 뒤 사례를 빼도 앞 사례의 대조는 그대로(사례 시각 순서로 뽑음).
+    특성은 세트마다 그 세트의 사례 표로 계산하고(사례 여진 제외는 그 목록의 군집 번호), NCEP 원본은 모든 세트에 한 번만 읽는다.
+    """
+    t0 = time.time()
+    lap = lambda msg: log(f"[{time.time() - t0:6.1f}s] {msg}")
+    g = load_gfz()
+    ib, ib_end_t = load_ibtracs()
+    jobs = []                                                     # NCEP: (행 표, 사례 표)
+
+    # 1. 2021 이전 목록 — 개발 구간·완충
+    m5, eq = load_catalogs(DEV_LIST)
+    cases21 = make_cases(m5)
+    end_t, rng = _data_end_t(DEV_LIST, eq), np.random.default_rng(SEED)
+    dev = {"main": sample_controls(cases21, m5, end_t, rng)}
+    dev["tod"] = sample_controls(cases21, m5, end_t, rng, random_tod=True)            # 같은 시·분 세트와 난수를 이어서 씀
+    dev["ml"] = sample_controls(cases21, m5, end_t, np.random.default_rng(SEED), prior_only=True)
+    _add_features(dev, cases21, eq, g, ib, ib_end_t)
+    jobs += [(dev[k], cases21) for k in dev]
+    lap(f"2021 이전 목록: 사례 {len(cases21):,}건, 대조 같은 시·분 {int((dev['main'].is_case == 0).sum()):,}개, "
+        f"시각 무작위 {int((dev['tod'].is_case == 0).sum()):,}개, 분류 모델용 {int((dev['ml'].is_case == 0).sum()):,}개")
+
+    # 2. 전체 목록 — 최종 확인 구간 행만 (모든 사례로 뽑으므로 지금까지의 최종 구간 행과 같음)
+    m5f, eqf = load_catalogs(FULL_LIST)
+    casesf = make_cases(m5f)
+    end_t, rng = _data_end_t(FULL_LIST, eqf), np.random.default_rng(SEED)
+    full = {"main": sample_controls(casesf, m5f, end_t, rng)}
+    full["tod"] = sample_controls(casesf, m5f, end_t, rng, random_tod=True)
+    full["ml"] = sample_controls(casesf, m5f, end_t, np.random.default_rng(SEED), prior_only=True)
+    tcases = casesf[casesf.time >= TEST_START]
+    test = {}
+    for k, rows in full.items():
+        test[k], tcases_r = _renumber(rows[rows.set_id.isin(tcases.set_id)], tcases)
+    _add_features(test, tcases_r, eqf, g, ib, ib_end_t)
+    jobs += [(test[k], tcases_r) for k in test]
+    lap(f"전체 목록: 사례 {len(casesf):,}건 중 최종 확인 구간 {len(tcases_r):,}건")
+    del full, m5f, eqf
+
+    # 3. 기준일별 분류 모델용 앞부분 (학습 자료)
+    folds, first_diff = [], {}
+    for k, c in enumerate(x for x in LABEL_CUTOFFS if x != DEV_LIST):
+        m5c, eqc = load_catalogs(c)
+        cs = make_cases(m5c)
+        cs = cs[cs.t < to_days([pd.Timestamp(c, tz="UTC") - TRAIN_GAP])[0]]
+        ml = sample_controls(cs, m5c, _data_end_t(c, eqc), np.random.default_rng(SEED), prior_only=True)
+        d = _first_diff(ml, dev["ml"])
+        first_diff[c] = {"set": d, "case_time": str(from_days([cs.t.iloc[d]])[0]) if d < len(cs) else None, "n_cases": len(cs)}
+        rows, cs_r = _renumber(ml[ml.set_id >= d], cs[cs.set_id >= d])
+        if len(rows):
+            _add_features({"ml": rows}, cs_r, eqc, g, ib, ib_end_t)
+            jobs.append((rows, cs_r))
+        rows["list_end"] = c
+        rows["world_set"] = rows.set_id + d                       # 그 기준일 세트 안의 묶음 번호(= 사례 순서)
+        folds.append(rows)
+        lap(f"  {c} 전 목록: 학습 사례 {len(cs):,}건(~{from_days([cs.t.max()])[0]:%Y-%m-%d}), "
+            f"2021 이전 세트와 처음 달라지는 묶음 {d:,}번" + (f"({first_diff[c]['case_time'][:10]})" if d < len(cs) else "(없음)")
+            + f" → 저장 {len(cs) - d:,}묶음")
+
+    add_ncep([r for r, _ in jobs], [c for _, c in jobs])
+    lap("NCEP 기상 특성 (모든 세트 함께)")
+
+    # 합치기: 개발 구간·완충(2021 이전 목록) + 최종 확인 구간(전체 목록). 최종 구간 묶음 번호는 2021 이전 사례 수 뒤에 이어 붙임
+    out = {}
+    for k in ("main", "tod", "ml"):
+        a = dev[k].assign(list_end=DEV_LIST)
+        b = test[k].assign(set_id=test[k].set_id + len(cases21), list_end=FULL_LIST)
+        out[k] = pd.concat([a, b], ignore_index=True)
+    for k, rows in enumerate(folds):
+        rows["set_id"] = FOLD_SET_BASE * (k + 1) + rows.world_set
+    folds = pd.concat(folds, ignore_index=True)
     if save:
         OUT.mkdir(parents=True, exist_ok=True)
         sig = build_signature()
-        for df, name in [(main, "cc_main.parquet"), (tod, "cc_tod.parquet"), (ml, "cc_ml.parquet")]:
-            _save_with_sig(df, OUT / name, sig)
+        for k, name in [("main", "cc_main.parquet"), ("tod", "cc_tod.parquet"), ("ml", "cc_ml.parquet")]:
+            _save_with_sig(out[k], OUT / name, sig)
+        _save_with_sig(folds, OUT / FOLDS_FILE, sig, {b"first_diff": json.dumps(first_diff).encode()})
         lap(f"저장: {OUT}")
-    return main, tod, ml
+    return out["main"], out["tod"], out["ml"], folds, first_diff
 
 
 # ───────────────────────── 결과 파일 관리 ─────────────────────────
-RESULT_FILES = ("cc_main.parquet", "cc_tod.parquet", "cc_ml.parquet")
+FOLDS_FILE = "cc_ml_folds.parquet"
+RESULT_FILES = ("cc_main.parquet", "cc_tod.parquet", "cc_ml.parquet", FOLDS_FILE)
 
 
 def build_signature():
     """이 스크립트 내용 + 입력 파일 크기의 지문. 결과 파일에 적어 두고, 다르면 다시 만든다."""
     import hashlib
     h = hashlib.sha256(Path(__file__).read_bytes().replace(b"\r\n", b"\n"))
-    inputs = [DATA / "m50_declustered_1970.parquet", DATA / "usgs_m45_1970_2026.parquet",
+    inputs = [DATA / "m50_declustered_1970.parquet", DATA / "usgs_m45_1970_2026.parquet", GK_CUTOFFS,
               DATA / "gfz/Kp_ap_Ap_SN_F107_since_1932.txt", IBTRACS_SLIM, *sorted((DATA / "ncep").glob("*.nc"))]
     for p in inputs:
         h.update(f"{p.name}:{p.stat().st_size if p.exists() else -1};".encode())
     return h.hexdigest()[:16]
 
 
-def _save_with_sig(df, path, sig):
+def _save_with_sig(df, path, sig, extra=None):
     import pyarrow as pa
     import pyarrow.parquet as pq
     table = pa.Table.from_pandas(df, preserve_index=False)
-    table = table.replace_schema_metadata({**(table.schema.metadata or {}), b"casecross_sig": sig.encode()})
+    table = table.replace_schema_metadata({**(table.schema.metadata or {}), b"casecross_sig": sig.encode(), **(extra or {})})
     pq.write_table(table, path)
 
 
@@ -513,7 +648,8 @@ def _sig_of(path):
 
 
 def load_or_build(log=print):
-    """결과 파일이 있고 지문이 지금 코드·입력과 같으면 읽고, 아니면 다시 만든다(약 1분). 옛 결과를 읽는 일을 막음.
+    """결과 파일이 있고 지문이 지금 코드·입력과 같으면 읽고, 아니면 다시 만든다(약 5분). 옛 결과를 읽는 일을 막음.
+    반환: cc_main, cc_tod, cc_ml (기준일별 학습 행은 load_ml_folds()).
 
     NCEP 원본(data/ncep, 약 1GB, 동봉하지 않음)이 없으면 다시 만들 수 없으므로, 결과 파일이 있으면
     지문이 달라도 안내만 출력하고 그대로 읽는다(채점 환경). 결과 파일도 없으면 받는 방법을 알리고 멈춘다.
@@ -526,13 +662,26 @@ def load_or_build(log=print):
                 log("안내: NCEP 원본(data/ncep)이 없어 결과 파일을 다시 만들 수 없습니다. "
                     "동봉된 결과 파일을 그대로 읽습니다(지문이 지금 코드·입력과 다름 — 원본 크기 정보가 없어서 생기는 차이일 수 있음). "
                     "다시 만들려면 sh scripts/download_large.sh로 원본을 받으세요.")
-            return tuple(pd.read_parquet(p) for p in paths)
+            return tuple(pd.read_parquet(p) for p in paths[:3])
         raise FileNotFoundError("결과 파일(data/processed/)과 NCEP 원본(data/ncep)이 모두 없습니다. "
                                 "sh scripts/download_large.sh로 원본을 받은 뒤 다시 실행하세요.")
     if not all(p.exists() and _sig_of(p) == sig for p in paths):
-        log("결과 파일이 없거나 코드·입력이 바뀌어 다시 만듭니다 (약 1분)")
+        log("결과 파일이 없거나 코드·입력이 바뀌어 다시 만듭니다 (약 5분)")
+        if not GK_CUTOFFS.exists():
+            import decluster_cutoffs
+            decluster_cutoffs.main(log)
+            sig = build_signature()
         build_all(save=True, log=log)
-    return tuple(pd.read_parquet(p) for p in paths)
+    return tuple(pd.read_parquet(p) for p in paths[:3])
+
+
+def load_ml_folds():
+    """기준일별 학습 행(cc_ml_folds.parquet)과 기준일마다 2021 이전 세트와 처음 달라지는 묶음 번호 {기준일: 번호}.
+    load_or_build()를 먼저 불러 지문을 확인한 뒤에 쓴다."""
+    import pyarrow.parquet as pq
+    path = OUT / FOLDS_FILE
+    meta = json.loads((pq.read_schema(path).metadata or {})[b"first_diff"])
+    return pd.read_parquet(path), {c: v["set"] for c, v in meta.items()}
 
 
 # ───────────────────────── 검정력: 효과가 없을 때 예상 신뢰구간 ─────────────────────────
@@ -598,31 +747,101 @@ def complete_sets(df):
     return df[size == N_CTRL + 1].reset_index(drop=True)
 
 
-def year_blocks(df, n_blocks=5):
-    """사례 연도를 이어진 n_blocks 구간으로 나눔 (예: 1974~1983, ...)."""
-    return np.array_split(np.sort(df.case_year.unique()), n_blocks)
-
-
 def _overlapping_sets(df, lo, hi):
     """묶음(사례+대조)의 날짜 범위가 [lo, hi]와 겹치면 True (행 단위)."""
     g = df.groupby("set_id").t
     return ((g.transform("max") >= lo) & (g.transform("min") <= hi)).to_numpy()
 
 
-def blocked_purged_splits(df, n_blocks=5):
-    """개발 구간 교차검증: 이어진 연도 구간을 번갈아 시험하고, 시험 행의 날짜 범위와 겹치는 학습 묶음은 뺀다.
+# ───────────────────────── 평가 계획: 앞으로만 + 6개월 완충 (2026-12-09, 라벨 정의 누수 수정) ─────────────────────────
+CV_YEARS = np.arange(1974, 2021)                     # 개발 구간 사례 연도 (2020년은 상반기)
+N_OUTER, N_INNER = 5, 3
 
-    사례 연도별 묶음만 쓰면 대조의 약 26%가 사례와 다른 해에 있어, 시험할 해의 날짜가 학습 자료에
-    "지진 없음"으로만 들어가고 모델이 그 날짜를 외운다(지진과 무관한 날짜별 가짜 특성으로도 랜덤 포레스트 AUC 0.42).
-    반환: [(학습 위치, 시험 위치), ...] — df의 행 위치 기준. 사례와 대조는 항상 같은 쪽.
+
+def cv_blocks():
+    """개발 구간 사례 연도를 이어진 5구간으로: 1974~1983 / 1984~1993 / 1994~2002 / 2003~2011 / 2012~2020."""
+    return np.array_split(CV_YEARS, N_OUTER)
+
+
+def eval_plan():
+    """평가 14개(바깥 4·안쪽 8·연습·최종)의 표. 사례 시각으로 고른다: 학습 = [처음, train_end), 시험 = [test_start, test_end).
+
+    - 학습 목록(train_list) = 시험 시작일: 학습 정답·대조 자격은 시험이 시작되기 전의 지진 목록으로 정한다.
+    - 학습 사례는 시험 시작 6개월 전까지(train_end). 앞쪽 대조는 사례보다 최대 180일 앞이라 학습·시험 행 날짜가 겹치지 않음.
+    - 시험 목록(test_list) = 그 평가가 놓인 범위의 목록: 바깥 시험·연습 시험 = 2021 이전 목록, 안쪽 시험 = 바깥 시험 시작 전 목록,
+      최종 = 전체 목록.
+    - 바깥: 2~5구간을 시험(1구간 1974~1983은 앞 자료가 없어 시험하지 않음), 학습은 앞 구간 전부.
+    - 안쪽(튜닝): 바깥 학습 부분의 사례 연도를 이어진 3구간으로 나눠 2·3구간을 같은 방법으로 시험(바깥 구간마다 2번).
+    - 연습(최종 평가 코드 시험): 2014년까지 학습 → 2015-07-01~2020-06-30. 최종: 2020-06-30까지 학습 → 2021-01-01~NCEP 끝.
     """
-    cy, t = df.case_year.to_numpy(), df.t.to_numpy()
-    splits = []
-    for b in year_blocks(df, n_blocks):
-        te = np.isin(cy, b)
-        tr = ~te & ~_overlapping_sets(df, t[te].min(), t[te].max())
-        splits.append((np.flatnonzero(tr), np.flatnonzero(te)))
-    return splits
+    D = lambda ts: ts.strftime("%Y-%m-%d")
+    rows, blocks = [], cv_blocks()
+    for k, b in enumerate(blocks[1:]):
+        S = pd.Timestamp(f"{b[0]}-01-01", tz="UTC")
+        end = pd.Timestamp(f"{b[-1] + 1}-01-01", tz="UTC") if k < len(blocks) - 2 else DEV_END
+        rows.append({"name": f"바깥 {k + 2}구간 ({b[0]}~{b[-1]})", "kind": "바깥", "outer": k, "train_list": D(S),
+                     "train_end": D(S - TRAIN_GAP), "test_list": DEV_LIST, "test_start": D(S), "test_end": D(end)})
+        last = (S - TRAIN_GAP - pd.Timedelta(days=1)).year
+        for j, ib in enumerate(np.array_split(np.arange(CV_YEARS[0], last + 1), N_INNER)[1:]):
+            s = pd.Timestamp(f"{ib[0]}-01-01", tz="UTC")
+            e = min(pd.Timestamp(f"{ib[-1] + 1}-01-01", tz="UTC"), S - TRAIN_GAP)
+            rows.append({"name": f"바깥 {k + 2}구간 안쪽 {j + 1} ({ib[0]}~{ib[-1]})", "kind": "안쪽", "outer": k, "train_list": D(s),
+                         "train_end": D(s - TRAIN_GAP), "test_list": D(S), "test_start": D(s), "test_end": D(e)})
+    rows.append({"name": "연습 (2015-07~2020-06)", "kind": "연습", "outer": -1, "train_list": "2015-07-01", "train_end": "2015-01-01",
+                 "test_list": DEV_LIST, "test_start": "2015-07-01", "test_end": D(DEV_END)})
+    rows.append({"name": "최종 (2021-01~2026-03)", "kind": "최종", "outer": -1, "train_list": DEV_LIST, "train_end": D(DEV_END),
+                 "test_list": FULL_LIST, "test_start": D(TEST_START), "test_end": D(NCEP_END + pd.Timedelta(days=1))})
+    plan = pd.DataFrame(rows)
+    assert set(plan.train_list) == set(LABEL_CUTOFFS) and (plan.train_list == plan.test_start).all()
+    return plan
+
+
+def world_rows(df, list_end, first_diff):
+    """df(ml_pool의 자료)에서 목록 list_end로 만든 세트의 행 표시(bool). 기준일 세트 = 2021 이전 세트 중 처음 달라지는
+    묶음 앞부분(행이 똑같음) + 기준일별 학습 행(cc_ml_folds). 기준일 세트에는 사례가 기준일 6개월 전까지인 행만 있다."""
+    le, sid = df.list_end.to_numpy(), df.set_id.to_numpy()
+    if list_end in (DEV_LIST, FULL_LIST):
+        return le == list_end
+    return (le == list_end) | ((le == DEV_LIST) & (sid < first_diff[list_end]))
+
+
+def ml_pool(cc_ml, folds=None, first_diff=None, with_test=False):
+    """분류 모델 평가 자료(모두 대조 5개 묶음): 2021 이전 세트의 개발 구간(맨 앞, complete_sets 순서 그대로) + 기준일별 학습 행
+    (+ with_test=True면 맨 뒤에 최종 확인 구간 행 — 앞부분은 with_test와 관계없이 같은 위치). 반환: 자료, {기준일: 처음 달라지는 묶음 번호}."""
+    if folds is None:
+        folds, first_diff = load_ml_folds()
+    parts = [complete_sets(cc_ml[(cc_ml.list_end == DEV_LIST) & (cc_ml.split == "dev")]),
+             complete_sets(folds.drop(columns="world_set"))]
+    if with_test:
+        parts.append(complete_sets(cc_ml[cc_ml.list_end == FULL_LIST]))
+    return pd.concat(parts, ignore_index=True), first_diff
+
+
+def result_cases():
+    """결과 파일 세 개(cc_main·cc_tod·cc_ml)의 묶음 번호(set_id)에 맞춘 사례 표(행 위치 = set_id): 2021 이전 목록의 사례(0부터) +
+    전체 목록의 최종 확인 구간 사례(2021 이전 사례 수부터). 열 list_end = 사례를 정한 목록."""
+    c21 = make_cases(load_catalogs(DEV_LIST)[0]).assign(list_end=DEV_LIST)
+    cf = make_cases(load_catalogs(FULL_LIST)[0])
+    cf = cf[cf.time >= TEST_START].assign(list_end=FULL_LIST)
+    cf["set_id"] = len(c21) + np.arange(len(cf))
+    return pd.concat([c21, cf], ignore_index=True)
+
+
+def eval_splits(df, first_diff, plan=None, purge=True):
+    """평가마다 (학습 위치, 시험 위치) — df의 행 위치. 학습 = 학습 목록 세트에서 사례가 train_end 전,
+    시험 = 시험 목록 세트에서 사례가 [test_start, test_end). 사례와 대조는 항상 같은 쪽.
+    purge=True: 시험 행의 날짜 범위와 겹치는 학습 묶음을 뺌(안전장치 — 6개월 완충이 있어 실제로 빠지는 행은 0, 3-5절 (8-2))."""
+    plan = eval_plan() if plan is None else plan
+    ct, t = df.case_t.to_numpy(), df.t.to_numpy()
+    day = lambda s: to_days([pd.Timestamp(s, tz="UTC")])[0]
+    out = []
+    for r in plan.itertuples():
+        tr = world_rows(df, r.train_list, first_diff) & (ct < day(r.train_end))
+        te = world_rows(df, r.test_list, first_diff) & (ct >= day(r.test_start)) & (ct < day(r.test_end))
+        if purge and tr.any() and te.any():
+            tr &= ~_overlapping_sets(df, t[te].min(), t[te].max())
+        out.append((np.flatnonzero(tr), np.flatnonzero(te)))
+    return out
 
 
 def purge_for_final(train_df, test_df):
