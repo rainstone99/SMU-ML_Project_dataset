@@ -4,13 +4,14 @@
 set -e
 mkdir -p data/ncep data/ibtracs
 
-# PSL 서버는 기본 curl 사용자 에이전트를 거부하므로 -A 지정
+# PSL 서버에는 이 스크립트를 밝히는 사용자 에이전트를 보냄(-A). 브라우저를 흉내 내지 않음.
+# 2026-12-10 확인: 이 값으로 받은 slp.1972.nc·prate.sfc.gauss.2026.nc가 작업에 쓴 원본과 같음(sha256)
 for y in $(seq 1972 2026); do
   for f in "surface/slp.$y.nc" "surface_gauss/prate.sfc.gauss.$y.nc"; do
     out="data/ncep/$(basename "$f")"
     if [ ! -s "$out" ]; then
       echo "NCEP $f"
-      curl -s --retry 3 -A "Mozilla/5.0" -o "$out" \
+      curl -s --retry 3 -A "download_large.sh/1.0" -o "$out" \
         "https://downloads.psl.noaa.gov/Datasets/ncep.reanalysis.dailyavgs/$f"
     fi
   done

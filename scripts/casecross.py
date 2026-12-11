@@ -13,6 +13,11 @@
 그 시험 구간이 시작되기 전의 지진 목록만으로 정한다. 시험 정답은 그 평가가 놓인 범위의 목록으로 정한다
 (최종 확인 구간 = 전체 목록, 개발 구간 평가 = 2021 이전 목록, 튜닝의 안쪽 시험 = 바깥 시험 시작 전 목록).
 세 결과 파일의 개발 구간·완충 행은 2021 이전 목록으로, 최종 확인 구간 행은 전체 목록으로 만든다(열 list_end).
+
+분류 평가의 사례 구간 (2026-12-10, 계절 흔적 누수 수정): 앞쪽 대조는 늘 사례보다 16~180일 앞선다. 그래서 1~6월 사례는 계절 sin
+값이 대조보다 크고 7~12월 사례는 작아, 온전한 해에서만 서로 상쇄된다. 학습·시험 사례 구간이 해의 중간에서 끝나면 계절 값으로
+사례가 구별된다. 그래서 평가 14개의 학습 구간은 1974-07-01부터 7월~6월 온전한 해, 시험 구간은 온전한 해(시작과 끝의 월·일이
+같음)로 정한다(eval_plan). 이 규칙은 세트(결과 파일)를 바꾸지 않고 평가에 쓰는 사례 구간만 정한다.
 """
 import json
 import sys
@@ -35,7 +40,8 @@ DEV_END = pd.Timestamp("2020-07-01", tz="UTC")       # 개발 구간: 사례 시
 TEST_START = pd.Timestamp("2021-01-01", tz="UTC")    # 최종 확인 구간
 ERAS = [("1974-01-01", "1990-01-01"), ("1990-01-01", "2010-01-01"), ("2010-01-01", "2020-07-01")]
 IBTRACS_START = pd.Timestamp("1980-01-01", tz="UTC")
-NCEP_END = pd.Timestamp("2026-03-17", tz="UTC")       # 이후 기상 값은 NaN — 분류 모델의 최종 확인 평가는 이날까지의 사례
+NCEP_END = pd.Timestamp("2026-03-17", tz="UTC")       # 이후 기상 값은 NaN — 분류 모델의 최종 확인 평가는 이날 전의 온전한 해(2025년)까지
+ML_TRAIN_START = pd.Timestamp("1974-07-01", tz="UTC")  # 분류 평가의 학습 사례 시작: 7월~6월 온전한 해(2026-12-10, 계절 흔적 누수 수정)
 
 # 지진 목록 기준일 (2026-12-09, 라벨 정의 누수 수정 — 위 설명). 기준일마다 그날 전 목록으로 다시 계산한 디클러스터링을 씀
 FULL_LIST = "full"                                    # 전체 목록(저장된 m50_declustered_1970.parquet): 최종 확인 구간
@@ -43,7 +49,7 @@ DEV_LIST = "2021-01-01"                               # 2021 이전 목록: 판�
 LABEL_CUTOFFS = ("1978-01-01", "1981-01-01", "1984-01-01", "1987-01-01", "1988-01-01", "1994-01-01",
                  "2000-01-01", "2003-01-01", "2012-01-01", "2015-07-01", DEV_LIST)   # 평가 14개의 시험 시작일 (eval_plan)
 GK_CUTOFFS = OUT / "gk_cutoffs.parquet"               # scripts/decluster_cutoffs.py가 만듦
-TRAIN_GAP = pd.DateOffset(months=6)                   # 학습 사례는 시험 시작 6개월 전까지(앞쪽 대조는 최대 180일 앞 → 학습·시험 날짜가 겹치지 않음)
+TRAIN_GAP = pd.DateOffset(months=6)                   # 학습 사례는 시험 시작 6개월 전까지(앞쪽 대조는 최대 180일 앞 → 학습·시험 날짜가 겹치지 않음). 그 안에서 온전한 해만(eval_plan)
 FOLD_SET_BASE = 100_000                               # cc_ml_folds의 묶음 번호 = 100,000 × (기준일 순서 + 1) + 그 세트 안 묶음 번호
 
 N_CTRL, WIN_DAYS, EXCL_DAYS = 5, 180, 15             # 대조: 최대 5개, ±180일 안, ±15일 이내 제외
@@ -754,46 +760,82 @@ def _overlapping_sets(df, lo, hi):
 
 
 # ───────────────────────── 평가 계획: 앞으로만 + 6개월 완충 (2026-12-09, 라벨 정의 누수 수정) ─────────────────────────
-CV_YEARS = np.arange(1974, 2021)                     # 개발 구간 사례 연도 (2020년은 상반기)
+CV_YEARS = np.arange(1974, 2021)                     # 개발 구간 사례 연도 (2020년은 상반기) — 교차검증 구간 경계를 정함
 N_OUTER, N_INNER = 5, 3
 
 
 def cv_blocks():
-    """개발 구간 사례 연도를 이어진 5구간으로: 1974~1983 / 1984~1993 / 1994~2002 / 2003~2011 / 2012~2020."""
+    """개발 구간 사례 연도를 이어진 5구간으로: 1974~1983 / 1984~1993 / 1994~2002 / 2003~2011 / 2012~2020.
+    5구간의 시험은 온전한 해인 2012~2019년만 한다(eval_plan)."""
     return np.array_split(CV_YEARS, N_OUTER)
 
 
+def whole_years_end(start, limit):
+    """start에서 시작해 limit을 넘지 않는 가장 긴 온전한 해 구간의 끝: start와 월·일이 같고 limit 이하인 가장 늦은 날."""
+    start, limit = pd.Timestamp(start), pd.Timestamp(limit)
+    end = start + pd.DateOffset(years=limit.year - start.year)
+    if end > limit:
+        end -= pd.DateOffset(years=1)
+    assert end > start, f"{start.date()}~{limit.date()}에 온전한 해가 없음"
+    return end
+
+
+def _plan(whole_years):
+    """평가 14개의 표. whole_years=True: 학습·시험 사례 구간을 온전한 해로(eval_plan). False: 옛 규칙(wrong_eval_plan_half_year)."""
+    D = lambda ts: ts.strftime("%Y-%m-%d")
+    T = lambda s: pd.Timestamp(s, tz="UTC")
+    train_start = ML_TRAIN_START if whole_years else CASE_START
+    tr_end = (lambda S: whole_years_end(train_start, S - TRAIN_GAP)) if whole_years else (lambda S: S - TRAIN_GAP)
+    te_end = whole_years_end if whole_years else (lambda s, limit: limit)
+    span = lambda s, e: f"{s.year}~{(e - pd.Timedelta(days=1)).year}"
+    rows, blocks = [], cv_blocks()
+    for k, b in enumerate(blocks[1:]):
+        S = T(f"{b[0]}-01-01")
+        E = te_end(S, T(f"{b[-1] + 1}-01-01") if k < len(blocks) - 2 else DEV_END)
+        rows.append({"name": f"바깥 {k + 2}구간 ({span(S, E)})", "kind": "바깥", "outer": k, "train_list": D(S),
+                     "train_start": D(train_start), "train_end": D(tr_end(S)), "test_list": DEV_LIST, "test_start": D(S), "test_end": D(E)})
+        last = (S - TRAIN_GAP - pd.Timedelta(days=1)).year
+        for j, ib in enumerate(np.array_split(np.arange(CV_YEARS[0], last + 1), N_INNER)[1:]):
+            s = T(f"{ib[0]}-01-01")
+            e = te_end(s, min(T(f"{ib[-1] + 1}-01-01"), S - TRAIN_GAP))
+            rows.append({"name": f"바깥 {k + 2}구간 안쪽 {j + 1} ({span(s, e)})", "kind": "안쪽", "outer": k, "train_list": D(s),
+                         "train_start": D(train_start), "train_end": D(tr_end(s)), "test_list": D(S), "test_start": D(s), "test_end": D(e)})
+    P = T("2015-07-01")
+    rows.append({"name": "연습 (2015-07~2020-06)", "kind": "연습", "outer": -1, "train_list": D(P), "train_start": D(train_start),
+                 "train_end": D(tr_end(P)), "test_list": DEV_LIST, "test_start": D(P), "test_end": D(te_end(P, DEV_END))})
+    E = te_end(TEST_START, NCEP_END + pd.Timedelta(days=1))
+    rows.append({"name": f"최종 ({span(TEST_START, E)})" if whole_years else "최종 (2021-01~2026-03)", "kind": "최종", "outer": -1,
+                 "train_list": DEV_LIST, "train_start": D(train_start), "train_end": D(tr_end(TEST_START)),
+                 "test_list": FULL_LIST, "test_start": D(TEST_START), "test_end": D(E)})
+    plan = pd.DataFrame(rows)
+    assert set(plan.train_list) == set(LABEL_CUTOFFS) and (plan.train_list == plan.test_start).all()
+    assert all(T(e) <= T(s) - TRAIN_GAP for e, s in zip(plan.train_end, plan.test_start)), "학습 사례는 시험 시작 6개월 전까지"
+    return plan
+
+
 def eval_plan():
-    """평가 14개(바깥 4·안쪽 8·연습·최종)의 표. 사례 시각으로 고른다: 학습 = [처음, train_end), 시험 = [test_start, test_end).
+    """평가 14개(바깥 4·안쪽 8·연습·최종)의 표. 사례 시각으로 고른다: 학습 = [train_start, train_end), 시험 = [test_start, test_end).
 
     - 학습 목록(train_list) = 시험 시작일: 학습 정답·대조 자격은 시험이 시작되기 전의 지진 목록으로 정한다.
-    - 학습 사례는 시험 시작 6개월 전까지(train_end). 앞쪽 대조는 사례보다 최대 180일 앞이라 학습·시험 행 날짜가 겹치지 않음.
+    - 학습 사례는 1974-07-01부터, 시험 시작 6개월 전까지 들어가는 7월~6월 온전한 해(2026-12-10, 계절 흔적 누수 수정 — 위 설명).
+      시험 시작이 1월 1일이면 그 전해 6월 30일까지, 연습(2015-07-01 시작)은 2014-06-30까지. 앞쪽 대조는 사례보다 최대 180일
+      앞이라 학습·시험 행 날짜가 겹치지 않음.
+    - 시험 사례 구간도 온전한 해: 바깥 5구간은 2012~2019년, 안쪽 시험은 시작은 그대로 두고 끝을 온전한 해로 자름, 연습은
+      2015-07-01~2020-06-30, 최종은 NCEP 끝 전의 온전한 해인 2021~2025년.
     - 시험 목록(test_list) = 그 평가가 놓인 범위의 목록: 바깥 시험·연습 시험 = 2021 이전 목록, 안쪽 시험 = 바깥 시험 시작 전 목록,
       최종 = 전체 목록.
     - 바깥: 2~5구간을 시험(1구간 1974~1983은 앞 자료가 없어 시험하지 않음), 학습은 앞 구간 전부.
     - 안쪽(튜닝): 바깥 학습 부분의 사례 연도를 이어진 3구간으로 나눠 2·3구간을 같은 방법으로 시험(바깥 구간마다 2번).
-    - 연습(최종 평가 코드 시험): 2014년까지 학습 → 2015-07-01~2020-06-30. 최종: 2020-06-30까지 학습 → 2021-01-01~NCEP 끝.
     """
-    D = lambda ts: ts.strftime("%Y-%m-%d")
-    rows, blocks = [], cv_blocks()
-    for k, b in enumerate(blocks[1:]):
-        S = pd.Timestamp(f"{b[0]}-01-01", tz="UTC")
-        end = pd.Timestamp(f"{b[-1] + 1}-01-01", tz="UTC") if k < len(blocks) - 2 else DEV_END
-        rows.append({"name": f"바깥 {k + 2}구간 ({b[0]}~{b[-1]})", "kind": "바깥", "outer": k, "train_list": D(S),
-                     "train_end": D(S - TRAIN_GAP), "test_list": DEV_LIST, "test_start": D(S), "test_end": D(end)})
-        last = (S - TRAIN_GAP - pd.Timedelta(days=1)).year
-        for j, ib in enumerate(np.array_split(np.arange(CV_YEARS[0], last + 1), N_INNER)[1:]):
-            s = pd.Timestamp(f"{ib[0]}-01-01", tz="UTC")
-            e = min(pd.Timestamp(f"{ib[-1] + 1}-01-01", tz="UTC"), S - TRAIN_GAP)
-            rows.append({"name": f"바깥 {k + 2}구간 안쪽 {j + 1} ({ib[0]}~{ib[-1]})", "kind": "안쪽", "outer": k, "train_list": D(s),
-                         "train_end": D(s - TRAIN_GAP), "test_list": D(S), "test_start": D(s), "test_end": D(e)})
-    rows.append({"name": "연습 (2015-07~2020-06)", "kind": "연습", "outer": -1, "train_list": "2015-07-01", "train_end": "2015-01-01",
-                 "test_list": DEV_LIST, "test_start": "2015-07-01", "test_end": D(DEV_END)})
-    rows.append({"name": "최종 (2021-01~2026-03)", "kind": "최종", "outer": -1, "train_list": DEV_LIST, "train_end": D(DEV_END),
-                 "test_list": FULL_LIST, "test_start": D(TEST_START), "test_end": D(NCEP_END + pd.Timedelta(days=1))})
-    plan = pd.DataFrame(rows)
-    assert set(plan.train_list) == set(LABEL_CUTOFFS) and (plan.train_list == plan.test_start).all()
-    return plan
+    return _plan(whole_years=True)
+
+
+def wrong_eval_plan_half_year():
+    """누수를 보여 주기 위한 잘못된 예 — 결론에 쓰지 않음: 2026-12-10에 고치기 전의 평가 계획.
+    학습 사례는 1974-01-01부터 시험 시작 6개월 전까지(6월 30일에 끝남)이고, 바깥 5구간·안쪽 시험·최종 시험은 개발 구간 끝·바깥 학습 끝·
+    NCEP 끝에서 해의 중간에 끝난다. 그래서 학습·일부 시험 구간에 1~6월이 반년 더 들어가 계절 흔적 누수가 생긴다.
+    노트북 3-5절 (9)의 민감도 확인과 가짜 사례 시험의 옛 분할 비교에만 쓴다."""
+    return _plan(whole_years=False)
 
 
 def world_rows(df, list_end, first_diff):
@@ -828,7 +870,7 @@ def result_cases():
 
 
 def eval_splits(df, first_diff, plan=None, purge=True):
-    """평가마다 (학습 위치, 시험 위치) — df의 행 위치. 학습 = 학습 목록 세트에서 사례가 train_end 전,
+    """평가마다 (학습 위치, 시험 위치) — df의 행 위치. 학습 = 학습 목록 세트에서 사례가 [train_start, train_end),
     시험 = 시험 목록 세트에서 사례가 [test_start, test_end). 사례와 대조는 항상 같은 쪽.
     purge=True: 시험 행의 날짜 범위와 겹치는 학습 묶음을 뺌(안전장치 — 6개월 완충이 있어 실제로 빠지는 행은 0, 3-5절 (8-2))."""
     plan = eval_plan() if plan is None else plan
@@ -836,7 +878,7 @@ def eval_splits(df, first_diff, plan=None, purge=True):
     day = lambda s: to_days([pd.Timestamp(s, tz="UTC")])[0]
     out = []
     for r in plan.itertuples():
-        tr = world_rows(df, r.train_list, first_diff) & (ct < day(r.train_end))
+        tr = world_rows(df, r.train_list, first_diff) & (ct >= day(r.train_start)) & (ct < day(r.train_end))
         te = world_rows(df, r.test_list, first_diff) & (ct >= day(r.test_start)) & (ct < day(r.test_end))
         if purge and tr.any() and te.any():
             tr &= ~_overlapping_sets(df, t[te].min(), t[te].max())

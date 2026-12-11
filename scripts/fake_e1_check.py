@@ -92,11 +92,7 @@ def compute(fold_params, log=print):
         sets = fct.build_fake_sets(s, real, g)
         ys, ps, sids, folds = [], {n: [] for n in CONFIGS}, [], []
         for k, r in enumerate(outer.itertuples()):
-            tr = sets[r.train_list]
-            tr = tr[tr.case_t < fct._day(r.train_end)]
-            te = sets[r.test_list]
-            te = te[(te.case_t >= fct._day(r.test_start)) & (te.case_t < fct._day(r.test_end))]
-            tr = tr[~cc._overlapping_sets(tr, te.t.min(), te.t.max())]
+            tr, te = fct.fold_rows(sets, r)                                      # 3-5절 (6)과 같은 학습·시험 묶음
             for name, feats in CONFIGS.items():
                 ps[name].append(hgb(k).fit(tr[feats].astype(float), tr.is_case.astype(int)).predict_proba(te[feats].astype(float))[:, 1])
             ys.append(te.is_case.astype(int).to_numpy()); sids.append(te.set_id.to_numpy()); folds.append(np.full(len(te), k))

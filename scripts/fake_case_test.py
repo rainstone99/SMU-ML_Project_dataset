@@ -6,15 +6,19 @@
 - 가짜 사례 시각: 1974-01-01 ~ 2020-06-30에서 균등하게 뽑되, 대조 자격과 같은 기준을 만족해야 함
   (사례 규모 이상인 본진의 Gardner-Knopoff 창 밖). 가짜 사례에는 "자기 군집"이 없으므로 모든 군집의 본진을 봄.
   사례 장소·규모는 2021 이전 목록의 개발 구간 사례에서 가져옴.
-- 평가는 실제 모델과 같은 방법(cc.eval_plan의 바깥 평가 4개, 2026-12-09): 2~5구간을 앞으로만 시험. 구간마다 학습 세트는
-  시험 시작 전 목록(본진·대조 자격)으로 만들고 사례가 시험 시작 6개월 전까지인 묶음만, 시험 세트는 2021 이전 목록으로 만듦.
-  시드마다 세트 5개(학습용 1984·1994·2003·2012, 시험용 2021). AUC는 시험한 행(1984~2020-06 사례)을 모두 모아 계산.
+- 평가는 실제 모델과 같은 방법(cc.eval_plan의 바깥 평가 4개): 2~5구간을 앞으로만 시험. 구간마다 학습 세트는
+  시험 시작 전 목록(본진·대조 자격)으로 만들고, 학습 사례는 1974-07-01부터 시험 시작 6개월 전까지의 7월~6월 온전한 해,
+  시험 세트는 2021 이전 목록으로 만들고 시험 사례는 온전한 달력 해(2026-12-10, 계절 흔적 누수 수정).
+  시드마다 세트 5개(학습용 1984·1994·2003·2012, 시험용 2021). AUC는 시험한 행(1984~2019년 사례)을 모두 모아 계산.
 - 대조·특성: cc.sample_controls(prior_only=True), cc.add_v1(exclude_case_aftershocks=False), cc.add_gfz,
   cc.add_ncep, cc.add_e4_meta — cc_ml을 만드는 함수 그대로. 대조 5개 묶음만.
 - 민감도 확인(일부러 누수를 넣은 예 — 누수를 보여 주기 위한 잘못된 예, 결론에 쓰지 않음): 같은 가짜 사례에
   판정용 세트 방식(앞뒤 대조 + V1 사례 여진 제외)을 쓰면 AUC가 0.5에서 벗어나는지 본다(같은 분할).
+- 옛 분할 비교(누수를 보여 주기 위한 잘못된 예, 결론에 쓰지 않음): 같은 가짜 사례 세트·같은 모델을 고치기 전의 분할
+  (cc.wrong_eval_plan_half_year — 학습이 6월 30일에 끝나고 5구간 시험에 2020년 1~6월이 들어감)로도 평가해 "WRONG_half_year"에 둔다.
+  두 분할의 바깥 평가는 학습 목록·학습 끝이 같아 같은 세트를 쓴다.
 
-결과는 data/processed/fake_case_test.json에 캐시. 지문 = casecross 결과 지문(스크립트·입력) + 이 파일 + 특성·모델 설정·시드.
+결과는 data/processed/fake_case_test.json에 캐시. 지문 = casecross 결과 지문(스크립트·입력) + 이 파일 + 특성·모델 설정·시드·두 분할.
 NCEP 원본이 없으면 다시 계산할 수 없으므로 캐시를 그대로 읽는다(채점 환경).
 """
 import gc
@@ -41,10 +45,25 @@ def _day(s):
     return cc.to_days([ts if ts.tzinfo else ts.tz_localize("UTC")])[0]
 
 
-def outer_plan():
-    """실제 모델과 같은 바깥 평가 4개 (cc.eval_plan)."""
-    plan = cc.eval_plan()
+def outer_plan(plan=None):
+    """실제 모델과 같은 바깥 평가 4개 (plan이 없으면 cc.eval_plan)."""
+    plan = cc.eval_plan() if plan is None else plan
     return plan[plan.kind == "바깥"].reset_index(drop=True)
+
+
+def fold_rows(sets, r):
+    """바깥 평가 한 줄 r의 (학습 묶음, 시험 묶음): 학습 = 학습 목록 세트에서 사례가 [train_start, train_end),
+    시험 = 시험 목록 세트에서 사례가 [test_start, test_end). 겹침 제거는 실제 평가와 같은 안전장치."""
+    tr = sets[r.train_list]
+    tr = tr[(tr.case_t >= _day(r.train_start)) & (tr.case_t < _day(r.train_end))]
+    te = sets[r.test_list]
+    te = te[(te.case_t >= _day(r.test_start)) & (te.case_t < _day(r.test_end))]
+    return tr[~cc._overlapping_sets(tr, te.t.min(), te.t.max())], te
+
+
+def n_tested(sets, plan=None):
+    """바깥 평가 4개에서 시험하는 묶음 수."""
+    return int(sum(fold_rows(sets, r)[1].set_id.nunique() for r in outer_plan(plan).itertuples()))
 
 
 def fake_case_times(cases, m5, rng, n_try=200):
@@ -89,7 +108,8 @@ def build_fake_set(seed, real, list_end, case_lo, case_hi, g, prior_only=True, e
 
 
 def build_fake_sets(seed, real, g, prior_only=True, exclude_case_aftershocks=False, with_ncep=True):
-    """바깥 평가 4개에 필요한 세트 5개: {목록 끝: 대조 5개 묶음}. 학습용은 사례가 시험 시작 6개월 전까지, 시험용(2021 이전)은 1984년부터."""
+    """바깥 평가 4개에 필요한 세트 5개: {목록 끝: 대조 5개 묶음}. 학습용은 사례가 1974-01-01부터 시험 시작 6개월 전까지,
+    시험용(2021 이전)은 1984년부터 개발 구간 끝까지. 평가에 쓰는 사례 구간은 fold_rows가 분할 표대로 고른다."""
     plan = outer_plan()
     specs = {r.train_list: (cc.CASE_START, r.train_end) for r in plan.itertuples()}
     specs[cc.DEV_LIST] = (plan.test_start.min(), cc.DEV_END)
@@ -100,30 +120,31 @@ def build_fake_sets(seed, real, g, prior_only=True, exclude_case_aftershocks=Fal
     return {le: cc.complete_sets(r[r.split == "dev"]) for le, (r, _) in built.items()}
 
 
-def forward_auc(sets, feats, log1p_cols, model):
-    """바깥 4구간을 앞으로만: 학습 = 시험 시작 전 목록 세트(사례 < 시험 시작 − 6개월), 시험 = 2021 이전 목록 세트의 그 구간.
-    겹침 제거는 실제 평가와 같은 안전장치. 반환: 시험한 행을 모두 모은 AUC."""
+def forward_auc(sets, feats, log1p_cols, model, plan=None):
+    """바깥 4구간을 앞으로만(fold_rows): 학습 = 시험 시작 전 목록 세트, 시험 = 2021 이전 목록 세트의 그 구간.
+    반환: 시험한 행을 모두 모은 AUC."""
     def X(df):
         x = df[feats].astype(float)
         x[log1p_cols] = np.log1p(x[log1p_cols])
         return x
     ys, ps = [], []
-    for r in outer_plan().itertuples():
-        tr = sets[r.train_list]
-        tr = tr[tr.case_t < _day(r.train_end)]
-        te = sets[r.test_list]
-        te = te[(te.case_t >= _day(r.test_start)) & (te.case_t < _day(r.test_end))]
-        tr = tr[~cc._overlapping_sets(tr, te.t.min(), te.t.max())]
+    for r in outer_plan(plan).itertuples():
+        tr, te = fold_rows(sets, r)
         ps.append(clone(model).fit(X(tr), tr.is_case.astype(int)).predict_proba(X(te))[:, 1])
         ys.append(te.is_case.astype(int).to_numpy())
     return roc_auc_score(np.concatenate(ys), np.concatenate(ps))
 
 
 def run(feats, log1p_cols, models, seeds=(42, 43, 44), leak_model=None, leak_feats=None, rerun=False, log=print):
-    """seeds마다 가짜 사례 세트를 만들고 models(이름 → 학습 전 모델)의 교차검증 AUC.
-    leak_model: 민감도 확인(앞뒤 대조 + 여진 제외 V1, 시드 seeds[0])에 쓸 모델, leak_feats: 그 특성."""
+    """seeds마다 가짜 사례 세트를 만들고 models(이름 → 학습 전 모델)의 교차검증 AUC(지금 분할 → "seeds").
+    같은 세트·같은 모델로 옛 분할(누수를 보여 주기 위한 잘못된 예 — 결론에 쓰지 않음)의 AUC도 구함 → "WRONG_half_year".
+    leak_model: 민감도 확인(앞뒤 대조 + 여진 제외 V1, 시드 seeds[0], 지금 분할)에 쓸 모델, leak_feats: 그 특성."""
     leak_feats = leak_feats or feats
-    spec = repr((feats, log1p_cols, sorted((k, repr(m)) for k, m in models.items()), list(seeds), repr(leak_model), leak_feats))
+    plan, wrong = outer_plan(), outer_plan(cc.wrong_eval_plan_half_year())
+    same = ["train_list", "train_end", "test_list", "test_start"]
+    assert plan[same].equals(wrong[same]), "두 분할의 바깥 평가는 같은 세트(학습 목록·학습 끝)를 써야 함"
+    spec = repr((feats, log1p_cols, sorted((k, repr(m)) for k, m in models.items()), list(seeds), repr(leak_model), leak_feats,
+                 plan.to_dict("records"), wrong.to_dict("records")))
     key = hashlib.sha256((cc.build_signature() + Path(__file__).read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
                           + spec).encode()).hexdigest()[:16]
     cache = json.loads(CACHE.read_text(encoding="utf-8")) if CACHE.exists() else {}
@@ -136,21 +157,21 @@ def run(feats, log1p_cols, models, seeds=(42, 43, 44), leak_model=None, leak_fea
     real = cc.make_cases(m5)
     real = real[real.time < cc.DEV_END].reset_index(drop=True)          # 사례 장소·규모: 2021 이전 목록의 개발 구간 사례
     g = cc.load_gfz()
-    res = {"key": key, "seeds": {}}
+    res = {"key": key, "seeds": {}, "WRONG_half_year": {}}
     for s in seeds:
         t0 = time.time()
         sets = build_fake_sets(s, real, g)
-        test = sets[cc.DEV_LIST]
-        n_test = int(test[test.case_t >= _day(outer_plan().test_start.min())].set_id.nunique())
-        res["seeds"][str(s)] = {"n_sets": n_test, "n_rows": n_test * (cc.N_CTRL + 1),
-                                **{name: forward_auc(sets, feats, log1p_cols, m) for name, m in models.items()}}
-        del sets, test
+        for out, p in [(res["seeds"], None), (res["WRONG_half_year"], cc.wrong_eval_plan_half_year())]:
+            n_test = n_tested(sets, p)
+            out[str(s)] = {"n_sets": n_test, "n_rows": n_test * (cc.N_CTRL + 1),
+                           **{name: forward_auc(sets, feats, log1p_cols, m, p) for name, m in models.items()}}
+        del sets
         gc.collect()
-        log(f"  시드 {s}: {res['seeds'][str(s)]} ({time.time() - t0:.0f}초)")
+        log(f"  시드 {s}: {res['seeds'][str(s)]} / (잘못된 예, 옛 분할) {res['WRONG_half_year'][str(s)]} ({time.time() - t0:.0f}초)")
     if leak_model is not None:
         t0 = time.time()
         sets = build_fake_sets(seeds[0], real, g, prior_only=False, exclude_case_aftershocks=True)
-        res["leak_example"] = {"n_sets": int(sets[cc.DEV_LIST].set_id.nunique()),
+        res["leak_example"] = {"n_sets": n_tested(sets),
                                "auc": forward_auc(sets, leak_feats, [c for c in log1p_cols if c in leak_feats], leak_model)}
         del sets
         gc.collect()

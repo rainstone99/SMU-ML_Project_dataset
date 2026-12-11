@@ -2,15 +2,18 @@
 
 지진 목록(2026-12-09, 라벨 정의 누수 수정): 학습 자료의 정답(독립 지진)과 대조 자격은 시험 구간이 시작되기 전의 목록,
 시험 자료의 정답은 그 평가가 놓인 범위의 목록으로 정한다(cc.eval_plan의 "최종"·"연습" 줄과 같음 — classification_data가 확인).
-  - 최종: 2021 이전 목록 세트의 2020-06-30까지 사례로 학습 → 전체 목록 세트의 2021-01-01~ 사례를 평가.
-  - 연습: 2015-07-01 전 목록 세트의 2014년까지 사례로 학습 → 2021 이전 목록 세트의 2015-07-01~2020-06-30 사례를 평가.
-  판정 재확인과 폭풍 전후도 시험 목록의 독립 지진을 쓴다(최종 = 전체 목록, 연습 = 2021 이전 목록).
-  라벨 정의 누수를 고치기 전의 1차 결과(전체 목록 하나로 학습·평가, 2026-12-08 실행)는 final_eval_run1.pkl·
-  final_eval_practice_run1.pkl·final_eval_inputs_run1.pkl로 남겨 두고 고치기 전후 비교에만 쓴다(load_run1, 결론에 쓰지 않음).
+분류 평가의 사례 구간(2026-12-10, 계절 흔적 누수 수정): 학습은 1974-07-01부터 7월~6월 온전한 해, 시험은 온전한 해(cc.eval_plan).
+  - 최종: 2021 이전 목록 세트의 1974-07-01~2020-06-30 사례로 학습 → 전체 목록 세트의 2021~2025년 사례를 평가.
+  - 연습: 2015-07-01 전 목록 세트의 1974-07-01~2014-06-30 사례로 학습 → 2021 이전 목록 세트의 2015-07-01~2020-06-30 사례를 평가.
+  판정 재확인과 폭풍 전후는 구간을 바꾸지 않고(test), 시험 목록의 독립 지진을 쓴다(최종 = 전체 목록, 연습 = 2021 이전 목록).
+  고치기 전 결과는 남겨 두고 고치기 전후 비교에만 쓴다(결론에 쓰지 않음):
+  - 1차(라벨 정의 누수를 고치기 전, 2026-12-08): final_eval_run1.pkl·final_eval_practice_run1.pkl·final_eval_inputs_run1.pkl (load_run1)
+  - 2차(계절 흔적 누수를 고치기 전, 2026-12-10): final_eval_run2.pkl·final_eval_practice_run2.pkl·final_eval_inputs_run2.pkl (load_run2)
 
 1. 분류 모델: 분류 모델용 세트(앞쪽 대조)로 학습(최종 구간 행 날짜와 겹치는 묶음은 뺌 — 6개월 완충이 있어 실제로는 0행)하고 최종 구간을 예측.
-   최종 구간 사례는 NCEP 끝(2026-03-17)까지만 쓴다(2026-12-08, 실행 전 발견한 누수 수정): 그 뒤 사례는 전날 기상 값이 비지만
+   최종 구간 사례는 NCEP 끝(2026-03-17) 전이어야 한다(2026-12-08, 실행 전 발견한 누수 수정): 그 뒤 사례는 전날 기상 값이 비지만
    앞쪽 대조는 덜 비어, 결측 여부만으로 사례를 구별할 수 있었음(기상 빈칸 사례 13.2% / 대조 8.6%, 결측 여부 AUC 0.523).
+   그 안의 온전한 해인 2021~2025년 사례를 평가한다(class_test, 계절 흔적 누수 수정).
    학습·평가 자료 모두 특성별 결측 여부만으로 구한 AUC가 0.5±0.005 안이어야 함(assert).
    신뢰구간: 사례 시각의 달력 분기 단위 부트스트랩.
 2. 판정 표 재확인: 같은 모델·같은 표준화 값(개발 구간)·같은 E4 방향 u(개발 구간), 판정용 세트, 폭풍 중 행 제외,
@@ -20,10 +23,10 @@
 실행 방법 (메모리를 아끼려고 계산은 노트북 밖에서 따로 함):
   1. 노트북 5-8절 입력 셀이 입력(모델·설정·특성·표준화 값·E4 방향·검정 목록·폭풍 효과 함수의 코드)을
      data/processed/final_eval_inputs.pkl에 저장한다. 자료는 저장하지 않고 여기서 같은 결과 파일로 다시 만든다.
-  2. python scripts/final_eval.py practice — 같은 코드를 개발 구간 안에서 연습(2014년까지 학습, 2015-07-01~2020-06-30을
-     가짜 최종 구간). 결과는 final_eval_practice_run2.pkl에 저장하고, 노트북 5-8절의 실행 뒤 누수 점검 셀이 읽기만 한다(판정·모델 선택에 쓰지 않음).
-  3. python scripts/final_eval.py final — 최종 확인 구간을 한 번만 계산해 data/processed/final_eval_run2.pkl에 저장(실행 시각·
-     실행 전 커밋 번호 포함). 이미 있으면 다시 계산하지 않는다(2차 = 라벨 정의 누수를 고친 뒤의 평가, 노트북 1-6절의 예외).
+  2. python scripts/final_eval.py practice — 같은 코드를 개발 구간 안에서 연습(2014-06-30까지 학습, 2015-07-01~2020-06-30을
+     가짜 최종 구간). 결과는 final_eval_practice_run3.pkl에 저장하고, 노트북 5-8절의 실행 뒤 누수 점검 셀이 읽기만 한다(판정·모델 선택에 쓰지 않음).
+  3. python scripts/final_eval.py final — 최종 확인 구간을 한 번만 계산해 data/processed/final_eval_run3.pkl에 저장(실행 시각·
+     실행 전 커밋 번호 포함). 이미 있으면 다시 계산하지 않는다(3차 = 계절 흔적 누수를 고친 뒤의 평가, 노트북 1-6절의 예외).
   4. 노트북 5-8절은 load_final()로 저장된 결과만 읽는다(어느 경우에도 다시 계산하지 않음). 지문은 둘:
      - 계획 지문(plan_key): 특성·우리가 정한 모델 설정·검정 목록·반복 수·자료·구간·표준화 값과 E4 방향 u(유효숫자 8자리).
        다르면 멈춘다(저장된 결과가 지금 계획의 결과가 아님).
@@ -49,21 +52,25 @@ import analysis as an  # noqa: E402
 import casecross as cc  # noqa: E402
 import storm_compare as scm  # noqa: E402
 
-CACHE = cc.OUT / "final_eval_run2.pkl"
+CACHE = cc.OUT / "final_eval_run3.pkl"
 INPUTS = cc.OUT / "final_eval_inputs.pkl"
-PRACTICE_CACHE = cc.OUT / "final_eval_practice_run2.pkl"   # 연습 결과(노트북 5-8절 실행 뒤 누수 점검 셀이 읽기만 함)
+PRACTICE_CACHE = cc.OUT / "final_eval_practice_run3.pkl"   # 연습 결과(노트북 5-8절 실행 뒤 누수 점검 셀이 읽기만 함)
 RUN1 = {"final": cc.OUT / "final_eval_run1.pkl", "practice": cc.OUT / "final_eval_practice_run1.pkl",
         "inputs": cc.OUT / "final_eval_inputs_run1.pkl"}      # 라벨 정의 누수를 고치기 전(1차) — 비교에만
+RUN2 = {"final": cc.OUT / "final_eval_run2.pkl", "practice": cc.OUT / "final_eval_practice_run2.pkl",
+        "inputs": cc.OUT / "final_eval_inputs_run2.pkl"}      # 계절 흔적 누수를 고치기 전(2차, 직전) — 비교에만
 NCEP_END = "2026-03-17"
 assert pd.Timestamp(NCEP_END, tz="UTC") == cc.NCEP_END
 MISSING_TOL = 0.005
 # plan = cc.eval_plan()의 kind. train_list·test_list = 학습·시험 자료의 정답과 대조 자격을 정한 지진 목록
-REAL = {"name": "최종 확인 구간", "plan": "최종", "train_list": cc.DEV_LIST, "train_end": "2020-06-30",
-        "test_list": cc.FULL_LIST, "test": ("2021-01-01", "2026-11-24")}
+# 분류 모델: 학습 사례 [train_start, train_end], 평가 사례 class_test (모두 온전한 해, 양 끝 포함)
+# 판정 재확인·폭풍 전후: test 구간 (판정 재확인은 그 안에서 NCEP 끝 − 180일 이전 사례)
+REAL = {"name": "최종 확인 구간", "plan": "최종", "train_list": cc.DEV_LIST, "train_start": "1974-07-01", "train_end": "2020-06-30",
+        "test_list": cc.FULL_LIST, "class_test": ("2021-01-01", "2025-12-31"), "test": ("2021-01-01", "2026-11-24")}
 # 연습 평가는 2015-07-01부터: NCEP 강수의 빈 구간(2014-01-01~2014-10-18)에 대조(16~180일 전)가 걸리는 2015년 초 사례를 빼려고
 # (2015-01-01부터면 결측 여부 AUC 0.4948로 결측 점검 assert가 실패함 — assert는 그대로 둠)
-PRACTICE = {"name": "연습 (개발 구간 안)", "plan": "연습", "train_list": "2015-07-01", "train_end": "2014-12-31",
-            "test_list": cc.DEV_LIST, "test": ("2015-07-01", "2020-06-30")}
+PRACTICE = {"name": "연습 (개발 구간 안)", "plan": "연습", "train_list": "2015-07-01", "train_start": "1974-07-01", "train_end": "2014-06-30",
+            "test_list": cc.DEV_LIST, "class_test": ("2015-07-01", "2020-06-30"), "test": ("2015-07-01", "2020-06-30")}
 
 
 def _d(s):
@@ -95,12 +102,13 @@ def check_missing(df, feats, label):
 
 # ───────────────────────── 1. 분류 모델 ─────────────────────────
 def classification_data(ml, first_diff, spec):
-    """학습: 학습 목록(train_list) 세트에서 사례 시각이 train_end까지, 평가: 시험 목록(test_list) 세트에서 사례 시각이 test 구간 안이고
-    NCEP 끝까지. 학습은 평가 행 날짜와 겹치는 묶음을 뺌(안전장치). 고른 행이 평가 계획(cc.eval_plan)의 같은 줄과 같은지 확인."""
+    """학습: 학습 목록(train_list) 세트에서 사례 시각이 train_start~train_end, 평가: 시험 목록(test_list) 세트에서 사례 시각이
+    class_test 구간 안이고 NCEP 끝까지. 학습은 평가 행 날짜와 겹치는 묶음을 뺌(안전장치). 고른 행이 평가 계획(cc.eval_plan)의
+    같은 줄과 같은지 확인."""
     ct = ml.case_t.to_numpy()
-    tr = cc.world_rows(ml, spec["train_list"], first_diff) & (ct < _d(spec["train_end"]) + 1)
-    hi = min(_d(spec["test"][1]), _d(NCEP_END)) + 1
-    te = cc.world_rows(ml, spec["test_list"], first_diff) & (ct >= _d(spec["test"][0])) & (ct < hi)
+    tr = cc.world_rows(ml, spec["train_list"], first_diff) & (ct >= _d(spec["train_start"])) & (ct < _d(spec["train_end"]) + 1)
+    hi = min(_d(spec["class_test"][1]), _d(NCEP_END)) + 1
+    te = cc.world_rows(ml, spec["test_list"], first_diff) & (ct >= _d(spec["class_test"][0])) & (ct < hi)
     plan = cc.eval_plan()
     (ptr, pte), = cc.eval_splits(ml, first_diff, plan[plan.kind == spec["plan"]], purge=False)
     assert np.array_equal(np.flatnonzero(tr), ptr) and np.array_equal(np.flatnonzero(te), pte), "평가 계획(cc.eval_plan)과 학습·평가 행이 다름"
@@ -331,7 +339,7 @@ def _peak_gb():
 
 
 def load_final(inp, log=print):
-    """노트북 5-8절: 저장된 최종 평가 결과(2차)만 읽는다(계산하지 않음). 없으면 None."""
+    """노트북 5-8절: 저장된 최종 평가 결과(3차)만 읽는다(계산하지 않음). 없으면 None."""
     return load_result(CACHE, inp, REAL, log)
 
 
@@ -340,6 +348,14 @@ def load_run1():
     1차 자료는 지금 결과 파일과 달라 계획 지문을 다시 계산할 수 없으므로, 저장된 최종 결과와 저장된 입력의 계획 지문이 같은지만 확인."""
     inp, fin, prac = (pickle.loads(RUN1[k].read_bytes()) for k in ("inputs", "final", "practice"))
     assert fin["plan_key"] == inp["plan_key"], "1차 최종 결과와 1차 입력의 계획 지문이 다름"
+    return fin, prac, inp
+
+
+def load_run2():
+    """계절 흔적 누수를 고치기 전의 2차 결과(최종·연습)와 그 입력 — 고치기 전후 비교에만 쓰고 결론에 쓰지 않음.
+    2차는 분류 평가 구간이 지금과 달라 계획 지문을 다시 계산할 수 없으므로, 저장된 최종 결과와 저장된 입력의 계획 지문이 같은지만 확인."""
+    inp, fin, prac = (pickle.loads(RUN2[k].read_bytes()) for k in ("inputs", "final", "practice"))
+    assert fin["plan_key"] == inp["plan_key"], "2차 최종 결과와 2차 입력의 계획 지문이 다름"
     return fin, prac, inp
 
 
@@ -364,7 +380,7 @@ def run_final(inp, log=print):
 
 
 def run_practice(inp, log=print):
-    """같은 코드를 개발 구간 안에서 연습. 결과는 final_eval_practice_run2.pkl에 저장(노트북 5-8절 실행 뒤 누수 점검 셀이 읽기만 함)."""
+    """같은 코드를 개발 구간 안에서 연습. 결과는 final_eval_practice_run3.pkl에 저장(노트북 5-8절 실행 뒤 누수 점검 셀이 읽기만 함)."""
     started = pd.Timestamp.now(tz="Asia/Seoul")
     return _store(PRACTICE_CACHE, evaluate(PRACTICE, inp, log), inp, PRACTICE, started)
 
