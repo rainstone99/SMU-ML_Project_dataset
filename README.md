@@ -2,7 +2,12 @@
 
 코드와 데이터: https://github.com/rainstone99/SMU-ML_Project_dataset
 
-머신러닝 기말 과제입니다. 기상·지자기·태양 활동 같은 외부 요인이 전 세계 M5.0 이상 독립 지진의 발생과 관련이 있는지를, 사례-교차 설계(같은 장소의 다른 시점과 비교)와 분류 모델(로지스틱 회귀, 랜덤 포레스트, 그래디언트 부스팅)로 판정합니다. 보고서는 노트북 `notebook/earthquake_external_factors.ipynb`입니다.
+**노트북과 이 저장소를 함께 쓰는 방법**: 보고서 노트북(`earthquake_external_factors.ipynb`)은 LMS에 따로 냈고, 코드·데이터는 이 저장소에 있습니다. 노트북은 실행하는 현재 폴더에서 `data/`·`scripts/`·`requirements.txt`를 찾습니다. 그래서 어느 경우든 노트북을 저장소 폴더 맨 위(이 README.md와 같은 곳)에 두고, 그 폴더에서 실행합니다.
+
+- **저장소 파일을 받은 경우**(ZIP 등): 압축을 푼 폴더(GitHub에서 받은 ZIP이면 `SMU-ML_Project_dataset-main/`) 맨 위에 노트북을 넣고 실행합니다. `.git` 폴더가 없어도 됩니다.
+- **저장소 링크만 있는 경우**: `git clone https://github.com/rainstone99/SMU-ML_Project_dataset.git project`로 받거나, ZIP(https://github.com/rainstone99/SMU-ML_Project_dataset/archive/refs/heads/main.zip)을 받아 푼 뒤 위와 같이 합니다. 실행하지 않고 읽기만 한다면, 노트북이 쓰는 코드는 `scripts/`, 저장된 결과는 `data/processed/`에 있습니다(5절 폴더 구조).
+
+머신러닝 기말 과제입니다. 기상·지자기·태양 활동 같은 외부 요인이 전 세계 M5.0 이상 독립 지진의 발생과 관련이 있는지를, 사례-교차 설계(같은 장소의 다른 시점과 비교)와 분류 모델(로지스틱 회귀, 랜덤 포레스트, 그래디언트 부스팅)로 판정합니다. 보고서는 노트북 `earthquake_external_factors.ipynb`이며, LMS에 따로 제출했고 이 저장소에는 없습니다.
 
 ## 1. 결과 요약
 
@@ -26,7 +31,7 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-**Google Colab**에서는 노트북(`notebook/earthquake_external_factors.ipynb`)을 연 뒤, 맨 위에 새 셀을 만들어 아래를 실행하세요. 저장소 전체(코드·자료)를 `/content/project`로 받습니다.
+**Google Colab**에서는 LMS에서 받은 노트북(`earthquake_external_factors.ipynb`)을 Colab에 업로드해 연 뒤, 맨 위에 새 셀을 만들어 아래를 실행하세요. 저장소 전체(코드·자료)를 `/content/project`로 받습니다.
 
 ```python
 !git clone https://github.com/rainstone99/SMU-ML_Project_dataset.git /content/project
@@ -41,7 +46,8 @@ pip install -r requirements.txt
 ## 3. 실행
 
 1. (선택) 큰 원본 자료를 받습니다: `sh scripts/download_large.sh` (NCEP 일평균 약 1GB, IBTrACS 원본 약 145MB). Windows라면 Git Bash나 WSL에서 실행하세요. 받지 않아도 노트북은 끝까지 실행됩니다(아래 4절).
-2. `notebook/earthquake_external_factors.ipynb`를 처음부터 끝까지 실행합니다.
+2. LMS에서 받은 `earthquake_external_factors.ipynb`를 이 저장소 폴더 맨 위(`README.md`·`requirements.txt`와 같은 곳)에 넣고, 그 폴더에서 처음부터 끝까지 실행합니다. 노트북은 실행하는 폴더에서 `data/`·`scripts/`·`requirements.txt`를 찾습니다.
+   GitHub에서 ZIP으로 받은 폴더(`.git` 없음)에서도 그대로 실행됩니다.
 
 - **걸리는 시간** (이 컴퓨터에서 잰 값, Windows, 동시에 쓰는 코어 2개):
   - 기상 원본이 없을 때: 노트북 약 6분, 패키지 설치 약 5분(새 폴더에 clone해 새 가상환경에서 실행).
@@ -92,7 +98,7 @@ python scripts/decluster_gk.py data/usgs_m45_1970_2026.parquet 5.0 data/m50_decl
 ```
 README.md          이 파일 (LMS에 함께 제출한 README.md와 같은 내용)
 requirements.txt   패키지 버전 (이 버전 그대로 설치)
-notebook/          최종 노트북 (보고서 겸용)
+(노트북)           earthquake_external_factors.ipynb — LMS에 별도 제출(이 저장소에는 없음), 실행할 때 이 폴더 맨 위에 넣음
 scripts/           노트북이 쓰는 코드: 사례·대조와 특성(casecross.py), 판정 계산(analysis.py),
                    폭풍 전후 비교(storm_compare.py), 가짜 사례 시험(fake_case_test.py, fake_e1_check.py,
                    fake_logit_check.py),
@@ -106,7 +112,7 @@ data/              지진 목록·지자기 지수·태풍 경로(줄인 사본)
 
 스크립트 주석의 "04 §…"는 설계 문서(`docs/04_모델계획서.md`)의 절 번호입니다. 제출용 저장소에는 `docs/`를 넣지 않았고, 설계 내용은 노트북 1~5절에 있습니다.
 
-노트북과 커밋 메시지에 나오는 메인·개발 저장소의 커밋 번호(예: a3f100e)는 비공개 개발용 저장소의 번호입니다. 1·2차 최종 평가 때의 제출본은 이 저장소의 커밋 33587e4(1차)·223c676(2차)에 있습니다.
+노트북과 커밋 메시지에 나오는 메인·개발 저장소의 커밋 번호(예: a3f100e)는 비공개 개발용 저장소의 번호입니다. 1·2차 최종 평가 때의 제출본은 이 저장소의 커밋 33587e4(1차)·223c676(2차)에 있습니다. 두 커밋에는 그때의 노트북(`notebook/earthquake_external_factors.ipynb`)이 들어 있으며, 노트북 4-2·5-6절의 옛 값(비교 열)은 이 노트북들에서 옮겨 적었습니다.
 
 ## 6. 데이터 출처
 
